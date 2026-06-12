@@ -1,0 +1,295 @@
+#
+setwd("C:/Users/noahw/Documents/Research/Ch2_ACsims")
+
+
+source("Code/ACsim_beta_cluster_functions_new_apr7.R")
+library(lhs)
+library(doParallel)
+library(tidyverse)
+library(terra)
+library(truncnorm)
+
+    range=70
+    strength=0.90
+
+
+    base_raster <- init_base_raster(300)
+    #parks <- makeparks(base_raster,maxsz = 15,maxspace=40,
+    #                   big_small_only = F,var=1,square=T,bigpark=F,medparks=F)
+    #park_dist_df <- park_dists(base_raster,parks)
+    #env <- make.env(base_raster,2,type=c("flat","flat"))
+    env_latent <- make.env(base_raster,layers=5,type="clustered_uniform",range = range)#change so each species has its own
+    #true_sdms <- make_true_sdms(env,nsp=20)
+    #clustered_sdms <- beta_cluster_sdm(sdm=true_sdms$true,xc=env_latent,var_pc=strength) 
+    #sample_effort <- make.env(base_raster,1,type="flat",sd=1)
+    #observation_ps <- expit(sample_effort + 30) #make sampling perfect?
+    #occ <- sim_occ(clustered_sdms, observation_ps, parks)
+    #exp_sdms <- fit_exp_sdms(env,sample_effort,grid_occ = occ$sampled_grid_occurances,
+    #                         fitting_data = "pres_abs")
+    ##plot_sim(sp_ind = 1,env,true_sdms,exp_sdms,parks,occ,pars,cor_sdms
+    #alt<-species_rm(true_sdms,occ,exp_sdms,clustered_sdms,parallel = T)
+    #true_sdms<-alt[[1]]
+    #occ<-alt[[2]]
+    #exp_sdms<-alt[[3]]
+    #clustered_sdms <- alt[[4]]
+
+    range=150
+    env_latent <- make.env(base_raster,layers=10,type="clustered_uniform",range = range)
+
+# make a spatvect polygon of concentric circles
+    make_rings <- function(center,ds,dohole=T){
+        r <- ds
+        circles <- vect()
+        for(i in 1:length(r)){
+            c_i <- buffer(center, width = r[i])
+            circles <- rbind(circles,c_i)
+        }
+        if(dohole){
+            rings <- circles[1]
+            for(i in 2: length(r)){
+                inner <- circles[i-1]
+                outer <- circles[i]
+                hole  <- inner[nrow(inner):1, ]   # reverse winding
+                sf_punched <- st_difference(st_as_sf(outer), st_as_sf(inner))
+                ring <- vect(sf_punched)
+                rings  <- rbind(rings, ring)
+            }
+            return(rings)
+        }else{
+            return(circles)
+        }
+    }
+
+
+    ql_vars <- function(env_latent,q,ds){
+        vars <- matrix(NA,nrow=nlyr(env_latent),ncol= length(ds))
+        for(l in 1:nlyr(env_latent)){
+            cell_q <-which(values(env_latent[[l]])== quantile(values(env_latent[[l]]), q ,type=1))
+            crds_q <- xyFromCell(base_raster,cell_q)
+            cent <-vect(crds_q, crs = crs(base_raster))
+            rings <- make_rings(cent,ds)
+            vars[l,] <- sapply(1:length(rings),function(i){var(terra::extract(env_latent[[l]],rings[i])[,2])})
+        }
+        return(apply(vars,2,mean))
+    }
+
+    ds<-exp(seq(log(1),log(200),by=0.1))|>floor()|> unique()
+    
+
+    df_plot <- rbind(
+                data.frame(q=0.01,ds=ds,v=ql_vars(env_latent, 0.01, ds)),
+                data.frame(q=0.05,ds=ds,v=ql_vars(env_latent, 0.05, ds)),
+                data.frame(q=0.1,ds=ds,v=ql_vars(env_latent, 0.1, ds)),
+                data.frame(q=0.15,ds=ds,v=ql_vars(env_latent, 0.15, ds)),
+                data.frame(q=0.35,ds=ds,v=ql_vars(env_latent, 0.35, ds)),
+                data.frame(q=0.5,ds=ds,v=ql_vars(env_latent, 0.5, ds))
+                )
+
+    eff_max_var <-(df_plot$v[df_plot$ds>100] |> mean())
+    
+    df_plot <- df_plot |> mutate(hv = 0.07 * hv_q(ds,range,q))
+    
+
+
+    ggplot(data=df_plot)+ geom_point(aes(x=ds,y=v,color=q))+
+    geom_line(aes(x=ds,y=hv,group=q,color=q))+
+    scale_color_gradient2(midpoint = 0.5, low = "blue", mid = "black", high = "red")
+
+
+#say neff is just like 
+
+
+#needs more tinkering
+hv_q <- function(x,r,q){
+    fl <- (2-(4*(q*(1-q)))) #exponent ranges between 1 (for q=0.5) and 2(for q=0 or 1)
+    rm <- 3^(1/fl) #what do we have to dived by for effective range (effective range is 3a for exp models
+    # and root(3)*a for gaussian model)
+    return((1-exp(-(x/(r/rm))^fl)))# rasies quotient to exponent fl
+  }
+
+
+
+# what about a function for expected sample max for different ranges, and distances and sample sizes?
+    sample_max_ns <- function(env_latent,ds){
+        maxs <- matrix(NA,nrow=nlyr(env_latent),ncol= length(ds))
+        cent1 <-vect(matrix(c(150,150),ncol=2), crs = crs(base_raster))
+        rings1 <- make_rings(cent,ds,dohole = F)
+        cent2 <-vect(matrix(c(100,100),ncol=2), crs = crs(base_raster))
+        rings2 <- make_rings(cent2,ds,dohole = F)
+        cent3 <-vect(matrix(c(200,200),ncol=2), crs = crs(base_raster))
+        rings3 <- make_rings(cent3,ds,dohole = F)
+        cent4 <-vect(matrix(c(100,200),ncol=2), crs = crs(base_raster))
+        rings4 <- make_rings(cent4,ds,dohole = F)
+        cent5 <-vect(matrix(c(200,100),ncol=2), crs = crs(base_raster))
+        rings5 <- make_rings(cent5,ds,dohole = F)
+
+        rings <-rbind(rings1,rings2,rings3,rings4,rings5)
+
+
+        maxs <- matrix(NA,nrow=nlyr(env_latent),ncol= length(rings))
+        for(l in 1:nlyr(env_latent)){
+            maxs[l,] <- sapply(1:length(rings),function(i){max(terra::extract(env_latent[[l]],rings[i])[,2])})
+        }
+        ns <- sapply(1:length(rings),function(i){nrow(terra::extract(env_latent[[1]],rings[i]))})
+        return(data.frame(ds=ds,maxs=apply(maxs,2,mean),ns=ns))
+    }
+
+
+    range=5
+    env_latent <- make.env(base_raster,layers=10,type="clustered_uniform",range = range)
+
+
+    ds<-exp(seq(log(1),log(200),by=0.1))|>floor()|> unique()
+
+    df_plot <-sample_max_ns(env_latent,ds)
+
+    #formula for expected sample maxium of a uniform distribution is n/n+1
+    df_plot <- df_plot |> mutate(iid_emax = ns/(ns+1)) 
+
+
+    #ei <- estimate_spatial_theta(env_latent[[3]])$theta
+
+cf<-numeric(nlyr(env_latent))
+for(i in 1:nlyr(env_latent)){
+      I  <- autocor(env_latent[[i]], method = "moran")
+    cf[i] <- (1-I)/(1+I) 
+}
+    
+    df_plot <-df_plot |> mutate(n_eff = ns*mean(cf))
+    df_plot <-df_plot |> mutate(n_eff_emax = n_eff/(n_eff+1))
+
+
+
+
+
+
+ggplot(data=df_plot)+geom_point(aes(x=ns,y=maxs))+
+                        geom_line(aes(x=ns,y=iid_emax))+
+                        geom_line(aes(x=ns,y=n_eff_emax))
+
+
+
+estimate_spatial_theta <- function(r, threshold_quantile = 0.99) {
+  library(terra)
+  library(igraph)
+
+  u <- global(r, fun = function(x) quantile(x, threshold_quantile, na.rm = TRUE))[[1]]
+
+  # Binary exceedance raster
+  exceed <- 1*(r > u)
+  
+  # Label connected components (4- or 8-connectivity)
+  exceed_cl <- patches(exceed, directions = 8, zeroAsNA = TRUE)
+  
+  n_cells    <- sum(!is.na(values(r)))
+  n_exceed   <- sum(values(exceed), na.rm = TRUE)
+  n_clusters <- global(exceed_cl, fun = "max", na.rm = TRUE)[[1]]
+  
+  # theta = clusters / exceedances  (analogous to Ferro-Segers)
+  theta <- n_clusters / n_exceed
+  n_eff <- round(theta * n_cells)
+  
+  list(
+    theta     = theta,
+    n_eff     = n_eff,
+    n_cells   = n_cells,
+    n_exceed  = n_exceed,
+    n_clusters = n_clusters,
+    mean_cluster_size = n_exceed / n_clusters,
+    threshold = u
+  )
+}
+
+estimate_theta_runs_2d <- function(r, threshold_quantile = 0.95, exclusion_radius=range) {
+  library(terra)
+  
+  u      <- global(r, fun = function(x) quantile(x, threshold_quantile, na.rm = TRUE))[[1]]
+  coords <- as.data.frame(r, xy = TRUE, na.rm = TRUE)
+  colnames(coords) <- c("x", "y", "z")
+  
+  exceed_pts <- coords[coords$z > u, ]
+  n_cells    <- nrow(coords)
+  n_exceed   <- nrow(exceed_pts)
+  
+  if (nrow(exceed_pts) == 0) return(list(theta = NA, n_eff = NA))
+  
+  # Greedily assign cluster centres separated by > exclusion_radius
+  assigned   <- rep(FALSE, nrow(exceed_pts))
+  n_clusters <- 0
+  
+  for (i in seq_len(nrow(exceed_pts))) {
+    if (!assigned[i]) {
+      n_clusters <- n_clusters + 1
+      dists <- sqrt(
+        (exceed_pts$x - exceed_pts$x[i])^2 +
+        (exceed_pts$y - exceed_pts$y[i])^2
+      )
+      assigned[dists <= exclusion_radius] <- TRUE
+    }
+  }
+  
+  theta <- n_clusters / n_exceed
+  
+  list(
+    theta              = theta,
+    n_eff              = round(theta * n_cells),
+    n_clusters         = n_clusters,
+    mean_cluster_size  = n_exceed / n_clusters,
+    exclusion_radius   = exclusion_radius
+  )
+}
+
+extremogram_2d <- function(r, threshold_quantile = 0.95,
+                            max_lag=300, n_bins = 20) {
+  u      <- global(r, fun = function(x) quantile(x, threshold_quantile, na.rm = TRUE))[[1]]
+  coords <- as.data.frame(r, xy = TRUE, na.rm = TRUE)
+  colnames(coords) <- c("x", "y", "z")
+  
+  exceed <- coords$z > u
+  p_u    <- mean(exceed)
+  breaks <- seq(0, max_lag, length.out = n_bins + 1)
+  mids   <- (breaks[-1] + breaks[-length(breaks)]) / 2
+  rho    <- numeric(n_bins)
+  
+  # Sample pairs for efficiency on large rasters
+  idx <- which(exceed)
+  if (length(idx) > 500) idx <- sample(idx, 500)
+  
+  for (i in seq_along(idx)) {
+    dists <- sqrt((coords$x - coords$x[idx[i]])^2 +
+                  (coords$y - coords$y[idx[i]])^2)
+    bin   <- findInterval(dists, breaks, rightmost.closed = TRUE)
+    for (b in seq_len(n_bins)) {
+      in_bin <- bin == b
+      if (any(in_bin))
+        rho[b] <- rho[b] + mean(exceed[in_bin])
+    }
+  }
+  
+  rho <- rho / (length(idx) * p_u)
+  
+  # Exclusion radius = lag where extremogram drops to ~0.1
+  cutoff <- mids[which(rho < 0.1)[1]]
+  
+  list(lags = mids, extremogram = rho, suggested_radius = cutoff)
+}
+
+ei<-estimate_theta_runs_2d(env_latent,exclusion_radius = 127)$theta
+
+
+thetas<-numeric(nlyr(env_latent))
+for(i in 1:nlyr(env_latent)){
+    thetas[i] <- estimate_spatial_theta(env_latent[[i]])$theta
+}
+
+mean(thetas)
+
+
+ei <- estimate_spatial_theta(env_latent[[1]])$theta
+
+
+thetas<-numeric(nlyr(env_latent))
+for(i in 1:nlyr(env_latent)){
+    r <- extremogram_2d(env_latent[[i]])$suggested_radius
+    thetas[i] <- estimate_theta_runs_2d(env_latent[[i]],exclusion_radius = r)$theta
+}
